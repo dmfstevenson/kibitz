@@ -25,7 +25,7 @@ from kibitz.controller import Controller
 GAME = "e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 f3g5 d7d5 e4d5 f6d5 g5f7 e8f7 d1f3 f7e6 b1c3 c6b4 a2a3 b4c2 e1d1 c2a1"
 
 gui = QGuiApplication([])
-app = Controller(settings=QSettings(tempfile.mktemp(suffix=".ini"), QSettings.Format.IniFormat))
+app = Controller(settings=QSettings(os.path.join(tempfile.mkdtemp(), "shots.ini"), QSettings.Format.IniFormat))
 view = load(app)
 win = view.rootObjects()[0]
 out = root / "shots"

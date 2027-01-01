@@ -19,9 +19,11 @@ Item {
     }
     ListView {
         id: list
+        objectName: "moveView"
         anchors { fill: parent; bottomMargin: note.visible ? note.height + 6 : 0 }
         clip: true
         model: ml.rows
+        onHeightChanged: Qt.callLater(ml.follow)
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {
             policy: list.contentHeight > list.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff

@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import io
+import re
 
 import chess
 import chess.pgn
 
 VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9, chess.KING: 0}
+
+MAX_PLIES = 1200  # longer than any real game; keeps a hostile file from freezing the app
 
 _PROBLEMS = [
     (chess.STATUS_EMPTY_BOARD, "The board is empty"),
@@ -27,6 +30,8 @@ def parse_fen(fen: str) -> chess.Board:
         board = chess.Board(fen.strip())
     except ValueError as exc:
         raise ValueError("Not a valid FEN") from exc
+    if board.fullmove_number > 9999 or board.halfmove_clock > 9999:
+        raise ValueError("The move counters are too large")
     status = board.status()
     if status != chess.STATUS_VALID:
         raise ValueError(next((text for flag, text in _PROBLEMS if status & flag), "Not a legal position"))
@@ -41,6 +46,8 @@ class Game:
         self.start_fen = self._start.fen()
         self.moves: list[chess.Move] = []
         self.ply = 0
+        self.source: chess.pgn.Game | None = None  # the opened PGN, with its names and comments
+        self.more_games = False
 
     def board_at(self, ply: int) -> chess.Board:
         """A new board after `ply` moves, with its move history."""
@@ -60,6 +67,15 @@ class Game:
         for move in self.moves:
             board.push(move)
             out.append(board.copy())
+        return out
+
+    def fens(self) -> list[str]:
+        """FEN of every position from the start to the last move."""
+        board = self._start.copy()
+        out = [board.fen()]
+        for move in self.moves:
+            board.push(move)
+            out.append(board.fen())
         return out
 
     def turn_at(self, ply: int) -> chess.Color:
@@ -118,19 +134,35 @@ class Game:
         return {"white": letters[chess.WHITE], "black": letters[chess.BLACK], "advantage": lead}
 
     def to_pgn(self, headers: dict | None = None) -> str:
-        """The whole game as PGN, whatever the cursor."""
+        """The whole game as PGN, whatever the cursor.
+
+        An opened game keeps its own names, comments and side lines. Moves changed
+        since then become the main line. `headers` are for games started here.
+        """
         end = self.board_at(len(self.moves))
-        game = chess.pgn.Game.from_board(end)
         outcome = result_of(end)
-        game.headers["Result"] = outcome[0] if outcome else "*"
-        game.headers.update(headers or {})
-        return str(game) + "\n"
+        if self.source is None:
+            game = chess.pgn.Game.from_board(end)
+            game.headers["Result"] = outcome[0] if outcome else "*"
+            game.headers.update(headers or {})
+            return str(game) + "\n"
+        if list(self.source.mainline_moves()) != self.moves:
+            node: chess.pgn.GameNode = self.source
+            for move in self.moves:
+                if node.has_variation(move):
+                    node.promote_to_main(move)
+                    node = node.variation(move)
+                else:
+                    node = node.add_main_variation(move)
+            self.source.headers["Result"] = outcome[0] if outcome else "*"
+        return str(self.source) + "\n"
 
     @classmethod
     def from_pgn(cls, text: str) -> Game:
         """Main line of the first game in the text, with the cursor at the last move."""
-        parsed = chess.pgn.read_game(io.StringIO(text.lstrip("\ufeff \n\r\t")))
-        if parsed is None or (not parsed.variations and "[" not in text):
+        stream = io.StringIO(text.lstrip("\ufeff \n\r\t"))
+        parsed = chess.pgn.read_game(stream)
+        if parsed is None or (not parsed.variations and not re.search(r'^\s*\[FEN\s+"', text, re.M)):
             raise ValueError("No chess game found")
         if parsed.errors:
             raise ValueError("The game has a move that isn't legal")
@@ -138,6 +170,11 @@ class Game:
             raise ValueError("Only standard chess games can be opened")
         game = cls(parsed.headers.get("FEN"))
         game.moves = list(parsed.mainline_moves())
+        if len(game.moves) > MAX_PLIES:
+            raise ValueError("The game is too long")
+        game.source = parsed
+        following = chess.pgn.read_headers(stream)
+        game.more_games = following is not None and len(following) > 0
         game.ply = len(game.moves)
         return game
 

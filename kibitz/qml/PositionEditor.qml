@@ -26,6 +26,7 @@ Sheet {
     }
     function refresh() {
         const fen = app.editorFen(pieces, turn, castling)
+        castling = fen.split(" ")[2].replace("-", "")   // only what the kings and rooks allow
         fenField.text = fen
         fenField.cursorPosition = 0
         error = app.fenError(fen)
@@ -46,7 +47,12 @@ Sheet {
         castling = "KQkq".split("").filter(l => (castling.indexOf(l) >= 0) !== (l === letter)).join("")
         refresh()
     }
-    onAboutToShow: { read(app.fen); colour = app.playerColour; tool = ""; refresh() }
+    function letGo() { held = ""; heldFrom = ""; moved = false }
+    onAboutToShow: {
+        read(app.fen); colour = app.playerColour; tool = ""; error = ""; letGo()
+        fenField.text = app.fen   // unchanged, so en passant and the move number survive
+        fenField.cursorPosition = 0
+    }
 
     contentItem: Item {
         id: body
@@ -197,12 +203,14 @@ Sheet {
             }
             onReleased: e => {
                 const s = square(e.x, e.y), code = ed.held, from = ed.heldFrom
-                ed.held = ""; ed.heldFrom = ""
-                if (!code || !ed.moved) return
+                const wasMoved = ed.moved
+                ed.letGo()
+                if (!code || !wasMoved) return
                 if (!from) ed.tool = ""
                 if (from && s !== from) ed.put(from, "")
                 if (s) ed.put(s, code)
             }
+            onCanceled: ed.letGo()
         }
         Image {
             visible: ed.held !== "" && (ed.moved || ed.heldFrom !== "")

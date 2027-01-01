@@ -129,3 +129,52 @@ def test_position_editor_turns_for_black(ui, pump):
     ui.click(ui.at(ui.item("usePosition")))
     assert ui.app.fen.split()[0] == "rnbqkbnr/pppp1ppp/8/4p3/8/8/1PPPPPPP/RNBQKBNR"
     assert ui.app.playerColour == "black" and ui.app.flipped
+
+
+def test_escape_closes_dialogs(ui, pump):
+    for name in ("newGame", "editor"):
+        ui.js(f"{name}.open()"); pump(seconds=0.3)
+        ui.key(Qt.Key.Key_Escape); pump(seconds=0.3)
+        assert not ui.js(f"{name}.visible")
+    ui.key(Qt.Key.Key_F); assert ui.app.flipped
+
+
+def test_editor_escape_while_dragging(ui, pump):
+    ui.js("editor.open()"); pump(seconds=0.3)
+    grid, cell = ui.js("editor.contentItem"), ui.js("editor.cell")
+    at = grid.mapToScene(QPointF(4.5 * cell, 6.5 * cell)).toPoint()
+    QTest.mousePress(ui.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+    QTest.mouseMove(ui.window, at + (at - at) + QPointF(0, -cell).toPoint()); pump(seconds=0.05)
+    assert ui.js("editor.held") == "wP"
+    ui.key(Qt.Key.Key_Escape); pump(seconds=0.3)
+    QTest.mouseRelease(ui.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+    ui.js("editor.open()"); pump(seconds=0.3)
+    assert ui.js("editor.held") == "" and ui.js("editor.heldFrom") == ""
+
+
+def test_editor_keeps_an_untouched_position(ui, pump):
+    fen = "r3k2r/8/8/8/3pP3/8/8/R3K2R b KQkq e3 7 15"
+    ui.app.loadFen(fen, "white")
+    ui.js("editor.open()"); pump(seconds=0.3)
+    ui.click(ui.at(ui.item("usePosition")))
+    assert ui.app.fen == fen
+
+
+def test_editor_castling_buttons_follow_the_king(ui, pump):
+    ui.js("editor.open()"); pump(seconds=0.3)
+    grid, cell = ui.js("editor.contentItem"), ui.js("editor.cell")
+    def sq(s): return grid.mapToScene(QPointF((ord(s[0]) - 96.5) * cell, (8.5 - int(s[1])) * cell)).toPoint()
+    ui.drag(sq("e1"), sq("e3"))
+    assert ui.js("editor.castling") == "kq"
+
+
+def test_a_labelled_move_stays_in_view(ui, pump):
+    for m in ["g1f3", "g8f6", "b1c3", "b8c6", "e2e4", "e7e5", "f1c4", "f8c5", "d2d3", "d7d6", "c1g5", "c8g4", "h2h3", "g4h5",
+              "a2a3", "a7a6", "b2b4", "c5a7", "g5h4", "h7h6", "h4g3", "h5g6", "d1d2", "d8d7", "a3a4", "a6a5", "b4b5", "c6d4",
+              "h3h4", "h6h5"]:
+        assert ui.app.playUci(m)
+    ui.app.stepBack(); analyse(ui.app, line(cp=0)); ui.app.stepForward(); pump(seconds=0.1)
+    analyse(ui.app, line("a1a2", "Ra2", 600)); pump(seconds=0.2)
+    assert ui.app.moves[-1]["label"] == "blunder"
+    view = ui.item("moveView")
+    assert view.property("contentY") + view.height() >= view.property("contentHeight") - 1

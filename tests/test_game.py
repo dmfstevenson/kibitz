@@ -75,7 +75,7 @@ def test_threefold_counts_the_start_and_last_position():
 
 @pytest.mark.parametrize("fen", [
     "garbage", "8/8/8/8/8/8/8/8 w - - 0 1", "k7/8/8/8/8/8/8/KK6 w - - 0 1",
-    "4k3/8/8/8/8/8/4R3/4K3 w - - 0 1", "P3k3/8/8/8/8/8/8/4K3 w - - 0 1", "4k3/8/8/8/8/8/8/4K3 w KQ - 0 1"])
+    "4k3/8/8/8/8/8/4R3/4K3 w - - 0 1", "P3k3/8/8/8/8/8/8/4K3 w - - 0 1", "4k3/8/8/8/8/8/8/4K3 w KQ - 0 1", "4k3/8/8/8/8/8/4P3/4K3 w - - 0 99999999999"])
 def test_bad_positions(fen):
     with pytest.raises(ValueError):
         Game(fen)
@@ -98,7 +98,38 @@ def test_pgn_like_the_big_sites_export():
     assert Game.from_pgn(text).san_list() == ["e4", "e5", "Nf3", "Nc6"]
 
 
-@pytest.mark.parametrize("text", ["", "hello there", "1. e4 e5 2. Ke4"])
+@pytest.mark.parametrize("text", ["", "hello there", "see note [1] for details", "1. e4 e5 2. Ke4"])
 def test_bad_pgn(text):
     with pytest.raises(ValueError):
         Game.from_pgn(text)
+
+
+OPENED = """[Event "Club"]
+[White "Alice"]
+[Black "Bob"]
+[Result "1-0"]
+
+1. e4 { Best by test } 1... e5 (1... c5 2. Nf3) 2. Nf3 1-0
+"""
+
+
+def test_an_opened_game_keeps_names_comments_and_side_lines():
+    g = Game.from_pgn(OPENED)
+    same = g.to_pgn({"White": "You"})
+    assert 'White "Alice"' in same and "Best by test" in same and "c5" in same and '[Result "1-0"]' in same
+    g.go_to(1)
+    play(g, "c7c5", "b1c3")
+    text = g.to_pgn()
+    assert Game.from_pgn(text).san_list() == ["e4", "c5", "Nc3"] == Game.from_pgn(g.to_pgn()).san_list()
+    assert "Best by test" in text and "e5" in text and '[Result "*"]' in text
+
+
+def test_several_games_and_endless_games():
+    assert Game.from_pgn(OPENED + "\n" + OPENED).more_games and not Game.from_pgn(OPENED).more_games
+    with pytest.raises(ValueError, match="too long"):
+        Game.from_pgn(" ".join(["Nf3 Nf6 Ng1 Ng8"] * 400))
+
+
+def test_fens_match_boards():
+    g = play(Game(), "e2e4", "e7e5")
+    assert g.fens() == [b.fen() for b in g.boards()]

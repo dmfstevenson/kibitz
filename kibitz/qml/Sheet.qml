@@ -6,6 +6,7 @@ Popup {
     property string title: ""
     anchors.centerIn: Overlay.overlay
     modal: true
+    focus: true
     padding: 24
     topPadding: 64
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside

@@ -14,11 +14,18 @@ from .game import Game, parse_fen, result_of
 from .review import format_score, label, win_chance
 
 MIN_LABEL_DEPTH = 12
+MAX_TEXT = 2_000_000
 ENGINE_NAME = "Stockfish 19"
 
 
 def _code(piece: chess.Piece) -> str:
     return ("w" if piece.color else "b") + piece.symbol().upper()
+
+
+def _decided(result: tuple[str, str]) -> dict:
+    """Evaluation entry for a finished game."""
+    return {"text": result[0].replace("1/2-1/2", "½-½"), "chance": {"1-0": 1.0, "0-1": -1.0}.get(result[0], 0.0),
+            "depth": 99, "best": "", "uci": ""}
 
 
 def _name(colour: chess.Color) -> str:
@@ -102,7 +109,8 @@ class Controller(QObject):
 
         self._game = Game()
         self._board = self._game.board
-        self._result: tuple[str, str] | None = None
+        self._final: tuple[str, str] | None = None   # how the game ended, after its last move
+        self._result: tuple[str, str] | None = None  # the same, but only while that position is shown
         self._captured = self._game.captured()
         self._sans: list[str] = []
         self._fens: list[str] = []
@@ -123,8 +131,9 @@ class Controller(QObject):
         self._opponent.move_ready.connect(self._on_reply)
         self._reviewer.evaluated.connect(self._on_reviewed)
         self._reviewer.done.connect(self._on_review_done)
-        for worker in (self._analyser, self._opponent, self._reviewer):
-            worker.failed.connect(self._on_failed)
+        self._analyser.failed.connect(lambda text: self.message.emit("error", text))
+        self._opponent.failed.connect(self._on_opponent_failed)
+        self._reviewer.failed.connect(self._on_reviewer_failed)
         for part in (self.positionChanged, self.settingsChanged, self.thinkingChanged):
             part.connect(self.stateChanged)
         self._game_changed()
@@ -144,21 +153,19 @@ class Controller(QObject):
         """The list of moves changed."""
         self._stop_review()
         self._sans = self._game.san_list()
-        self._fens = [b.fen() for b in self._game.boards()]
+        self._fens = self._game.fens()
+        self._final = result_of(self._game.board_at(len(self._game.moves)))
         self._position_changed()
 
     def _position_changed(self) -> None:
         """The cursor moved, or the game changed."""
         self._stop_thinking()
         self._board = self._game.board
-        self._result = result_of(self._board)
+        # A game that went on past a repetition did not end there.
+        self._result = self._final if self._game.ply == len(self._game.moves) else None
         self._captured = self._game.captured()
         self._lines = []
         self._model.sync(self._board)
-        if self._result:
-            chance = {"1-0": 1.0, "0-1": -1.0}.get(self._result[0], 0.0)
-            self._evals[self._fens[self._game.ply]] = {
-                "text": self._result[0].replace("1/2-1/2", "½-½"), "chance": chance, "depth": 99, "best": "", "uci": ""}
         self._rebuild()
         self.positionChanged.emit()
         self.analysisChanged.emit()
@@ -174,6 +181,8 @@ class Controller(QObject):
     def _rebuild(self) -> None:
         """Recompute labels and the graph, and tell QML only about real changes."""
         evals = [self._evals.get(f) for f in self._fens]
+        if self._final:
+            evals[-1] = _decided(self._final)
         moves = []
         for i, san in enumerate(self._sans):
             a, b = evals[i], evals[i + 1]
@@ -265,9 +274,8 @@ class Controller(QObject):
     def _on_reviewed(self, token: int, ply: int, line: dict) -> None:
         if token != self._review_token:
             return
-        if not (self._evals.get(self._fens[ply]) or {}).get("depth") == 99:
-            self._evals.pop(self._fens[ply], None)  # one depth for the whole game keeps labels fair
-            self._remember(ply, line)
+        self._evals.pop(self._fens[ply], None)  # one depth for the whole game keeps labels fair
+        self._remember(ply, line)
         self._progress = (ply + 1) / len(self._fens)
         self._rebuild()
         self.analysisChanged.emit()
@@ -283,9 +291,12 @@ class Controller(QObject):
         text = ", ".join(f"{n} {names[n != 1][i]}" for i, n in enumerate(counts[:2]))
         self.message.emit("info", f"Game checked: {text}, {counts[2]} {'inaccuracy' if counts[2] == 1 else 'inaccuracies'}")
 
-    def _on_failed(self, text: str) -> None:
+    def _on_opponent_failed(self, text: str) -> None:
         self._stop_thinking()
-        self._stop_review()
+        self.message.emit("error", text)
+
+    def _on_reviewer_failed(self, text: str) -> None:
+        self.cancelCheck()
         self.message.emit("error", text)
 
     # Properties
@@ -349,6 +360,8 @@ class Controller(QObject):
                  "pv": " ".join(l["pv"][1:]), "text": l["text"], "depth": l["depth"]} for l in self._lines]
 
     def _eval(self) -> dict:
+        if self._result:
+            return _decided(self._result)
         if self._lines:  # match the best moves on screen
             best = self._lines[0]
             return {"text": best["text"], "chance": win_chance(best["cp"], best["mate"])}
@@ -462,6 +475,7 @@ class Controller(QObject):
             self._player = colour == "white"
             self._flipped = not self._player
         self._game = game
+        self._evals.clear()
         self._game_changed()
         self._settings_changed()
 
@@ -505,6 +519,9 @@ class Controller(QObject):
         return True
 
     def _load_pgn(self, text: str) -> bool:
+        if len(text) >= MAX_TEXT:
+            self.message.emit("error", "That is too large to open")
+            return False
         try:
             game = Game.from_pgn(text)
         except ValueError as exc:
@@ -512,14 +529,15 @@ class Controller(QObject):
             return False
         self._mode = "manual"  # an opened game is for study, so Stockfish doesn't add moves to it
         self._begin(game, "")
-        self.message.emit("info", "Game opened. Press Check game to find the mistakes")
+        self.message.emit("info", "Opened the first game. Save it under a new name to keep the others" if game.more_games
+                          else "Game opened. Press Check game to find the mistakes")
         return True
 
     @Slot(QUrl, result=bool)
     def openFile(self, url: QUrl) -> bool:
         try:
             with open(url.toLocalFile(), encoding="utf-8", errors="replace") as file:
-                text = file.read(2_000_000)
+                text = file.read(MAX_TEXT)
         except OSError as exc:
             self.message.emit("error", f"Could not open the file: {exc.strerror}")
             return False
@@ -536,9 +554,10 @@ class Controller(QObject):
         path = url.toLocalFile()
         if not path.lower().endswith(".pgn"):
             path += ".pgn"
+        text = self._pgn()  # before the file is opened, so an error can't leave it empty
         try:
             with open(path, "w", encoding="utf-8") as file:
-                file.write(self._pgn())
+                file.write(text)
         except OSError as exc:
             self.message.emit("error", f"Could not save the file: {exc.strerror}")
             return False

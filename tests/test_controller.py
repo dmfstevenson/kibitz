@@ -194,3 +194,34 @@ def test_with_real_stockfish(pump, tmp_path):
         assert all(g["known"] for g in c.graph)
     finally:
         c.shutdown()
+
+
+def test_game_played_past_a_repetition(new):
+    c = new(mode="manual")
+    QGuiApplication.clipboard().setText("1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 Nf6 4. Ng1 Ng8 5. e4 e5 6. d4 *")
+    assert c.paste()
+    c.goTo(8); assert c.resultText == "" and c.userCanMove
+    c.checkGame(); token, boards = c._reviewer.calls[-1]
+    for ply in range(len(boards)):
+        c._reviewer.evaluated.emit(token, ply, line("a2a3", "a3", -500))
+    assert {m["label"] for m in c.moves} == {""}
+
+
+def test_a_draw_does_not_leak_into_the_next_game(new):
+    c = new(mode="manual")
+    for m in ["g1f3", "g8f6", "f3g1", "f6g8"] * 2:
+        c.playUci(m)
+    assert c.resultText.endswith("Draw") and c.evalText == "½-½" and c.graph[-1]["known"]
+    c.newGame("white", "manual", 1600)
+    for m in "g1f3 g8f6 b1c3 b8c6 f3g1 f6g8 c3b1 c6b8".split():
+        c.playUci(m)
+    assert not c.resultText and not c.evalKnown
+
+
+def test_failures_only_stop_their_own_work(new):
+    c = new(); c.play("e2", "e4", "")
+    c._analyser.failed.emit("x"); assert c.thinking
+    c._opponent.failed.emit("x"); assert not c.thinking and c.canEngineMove
+    c.checkGame(); n = len(c._analyser.calls)
+    c._reviewer.failed.emit("x"); assert not c.reviewing and len(c._analyser.calls) == n + 1
+    assert len(c.errors) == 3

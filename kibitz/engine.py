@@ -98,7 +98,10 @@ class _Worker(QObject):
 
     def _interrupt(self) -> None:
         if self._search is not None:
-            self._search.stop()
+            try:
+                self._search.stop()
+            except chess.engine.EngineError:  # it just died; the worker thread deals with that
+                pass
 
     # Called from the worker thread
 
