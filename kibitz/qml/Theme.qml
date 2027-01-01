@@ -15,7 +15,8 @@ QtObject {
     readonly property var hints: ["#3f8f2f", "#2f7fc4", "#d98324"]
     readonly property var hintsSoft: ["#7fb069", "#5aa9e6", "#e6a95a"]
     readonly property int radius: 8
-    readonly property string font: Qt.fontFamilies().indexOf("Inter") >= 0 ? "Inter" : "Noto Sans"
+    readonly property string font: Qt.fontFamilies().indexOf("Inter") >= 0 ? "Inter"
+        : Qt.fontFamilies().indexOf("Noto Sans") >= 0 ? "Noto Sans" : Qt.application.font.family
 
     function labelColour(label) {
         return label === "blunder" ? "#e05d5d" : label === "mistake" ? "#e6955a" : label === "inaccuracy" ? "#e6c95a" : text
