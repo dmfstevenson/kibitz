@@ -69,6 +69,7 @@ def dialogs():
     app.loadFen("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3", "white"); shot("checkmate")
     js("newGame.open()"); shot("newgame"); js("newGame.close()")
     js("editor.open()"); shot("editor")
+    js("editor.colour = 'black'"); shot("editor-black")
     win.resize(900, 640); shot("editor-small"); js("editor.close()")
     win.resize(1180, 800); app.loadFen("8/P6k/8/8/8/8/8/K7 w - - 0 1", "white"); wait(0.3)
     js("board.promotion.show('a7', 'a8')"); shot("promotion")

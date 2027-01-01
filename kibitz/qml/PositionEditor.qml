@@ -19,6 +19,11 @@ Sheet {
     property string error: ""
     readonly property real cell: Math.floor(Math.min(52, (Overlay.overlay ? Overlay.overlay.height - 200 : 416) / 8))
 
+    // The side you play is at the bottom, as on the main board.
+    function squareName(col, row) {
+        const black = colour === "black"
+        return String.fromCharCode(97 + (black ? 7 - col : col)) + (black ? row + 1 : 8 - row)
+    }
     function refresh() {
         const fen = app.editorFen(pieces, turn, castling)
         fenField.text = fen
@@ -55,10 +60,27 @@ Sheet {
                 model: 64
                 Rectangle {
                     required property int index
-                    readonly property string square: String.fromCharCode(97 + index % 8) + (8 - Math.floor(index / 8))
+                    readonly property int col: index % 8
+                    readonly property int row: Math.floor(index / 8)
+                    readonly property bool dark: (col + row) % 2 === 1
+                    readonly property string square: ed.squareName(col, row)
                     readonly property string code: ed.pieces[square] || ""
                     width: ed.cell; height: ed.cell
-                    color: (index % 8 + Math.floor(index / 8)) % 2 ? Theme.boardDark : Theme.boardLight
+                    color: dark ? Theme.boardDark : Theme.boardLight
+                    Text {
+                        visible: parent.col === 0
+                        x: 3; y: 2
+                        text: parent.square.charAt(1)
+                        color: parent.dark ? Theme.boardLight : Theme.boardDark
+                        font { family: Theme.font; pixelSize: 9; weight: Font.Bold }
+                    }
+                    Text {
+                        visible: parent.row === 7
+                        anchors { right: parent.right; bottom: parent.bottom; rightMargin: 3; bottomMargin: 1 }
+                        text: parent.square.charAt(0)
+                        color: parent.dark ? Theme.boardLight : Theme.boardDark
+                        font { family: Theme.font; pixelSize: 9; weight: Font.Bold }
+                    }
                     Image {
                         anchors.fill: parent
                         visible: parent.code !== "" && ed.heldFrom !== parent.square
@@ -155,7 +177,7 @@ Sheet {
             propagateComposedEvents: true
             function square(x, y) {
                 const c = Math.floor(x / ed.cell), r = Math.floor(y / ed.cell)
-                return c >= 0 && c < 8 && r >= 0 && r < 8 ? String.fromCharCode(97 + c) + (8 - r) : ""
+                return c >= 0 && c < 8 && r >= 0 && r < 8 ? ed.squareName(c, r) : ""
             }
             function paletteCode(x, y) {
                 const p = mapToItem(palette, x, y), item = palette.childAt(p.x, p.y)

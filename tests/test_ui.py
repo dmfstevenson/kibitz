@@ -117,3 +117,15 @@ def test_position_editor(ui, pump):
     ui.drag(sq("c2"), sq("c3"))
     ui.click(ui.at(ui.item("usePosition")))
     assert ui.app.fen.split()[0] == "4k3/8/8/8/8/2P5/P7/4K3"
+
+
+def test_position_editor_turns_for_black(ui, pump):
+    ui.js("editor.open()"); pump(seconds=0.3)
+    ui.js("editor.colour = 'black'")
+    grid, cell = ui.js("editor.contentItem"), ui.js("editor.cell")
+    def sq(s): return grid.mapToScene(QPointF((104.5 - ord(s[0])) * cell, (int(s[1]) - 0.5) * cell)).toPoint()
+    ui.drag(sq("e7"), sq("e5"))
+    ui.click(sq("a2"), Qt.MouseButton.RightButton)
+    ui.click(ui.at(ui.item("usePosition")))
+    assert ui.app.fen.split()[0] == "rnbqkbnr/pppp1ppp/8/4p3/8/8/1PPPPPPP/RNBQKBNR"
+    assert ui.app.playerColour == "black" and ui.app.flipped
