@@ -1,0 +1,8 @@
+.venv/
+engine/
+__pycache__/
+*.pyc
+.pytest_cache/
+shots/
+.agent/
+opencode.json
