@@ -168,6 +168,17 @@ def test_editor_castling_buttons_follow_the_king(ui, pump):
     assert ui.js("editor.castling") == "kq"
 
 
+@pytest.mark.parametrize("tool", ["", "wP", "wQ"])
+def test_editor_double_click_removes(ui, pump, tool):
+    ui.js("editor.open()"); pump(seconds=0.3)
+    grid, cell = ui.js("editor.contentItem"), ui.js("editor.cell")
+    ui.js(f"editor.tool = '{tool}'")
+    p = grid.mapToScene(QPointF(4.5 * cell, 6.5 * cell)).toPoint()  # e2
+    QTest.mouseDClick(ui.window, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p); pump(seconds=0.03)
+    assert ui.js("editor.held") == ""
+    assert ui.item("fenField").property("text").split()[0] == "rnbqkbnr/pppppppp/8/8/8/8/PPPP1PPP/RNBQKBNR"
+
+
 def test_a_labelled_move_stays_in_view(ui, pump):
     for m in ["g1f3", "g8f6", "b1c3", "b8c6", "e2e4", "e7e5", "f1c4", "f8c5", "d2d3", "d7d6", "c1g5", "c8g4", "h2h3", "g4h5",
               "a2a3", "a7a6", "b2b4", "c5a7", "g5h4", "h7h6", "h4g3", "h5g6", "d1d2", "d8d7", "a3a4", "a6a5", "b4b5", "c6d4",
@@ -178,3 +189,18 @@ def test_a_labelled_move_stays_in_view(ui, pump):
     assert ui.app.moves[-1]["label"] == "blunder"
     view = ui.item("moveView")
     assert view.property("contentY") + view.height() >= view.property("contentHeight") - 1
+
+
+def test_practice_from_the_new_game_dialog(ui, pump):
+    ui.js("newGame.open()"); pump(seconds=0.3)
+    ui.js("newGame.practice = true"); pump(seconds=0.1)
+    ui.click(ui.at(ui.item("colour-black"))); ui.click(ui.at(ui.item("opening-Hippo"))); ui.click(ui.at(ui.item("start")))
+    assert ui.app.practice == "Hippo" and ui.app.playerColour == "black"
+    ui.app.playUci("e2e4"); ui.app.playUci("e7e5")
+    assert ui.app.strayed == "e5"  # waits for the check of the setup
+    ui.app.practise("Caro-Kann", "black", "manual", 1600, 1); ui.app.playUci("e2e4"); ui.app.playUci("e7e5"); pump(seconds=0.1)
+    assert "Book is c6" in ui.app.coach
+    ui.click(ui.at(ui.item("strayBack"))); assert ui.app.ply == 1 and not ui.app.strayed
+    ui.app.playUci("e7e5"); pump(seconds=0.1)
+    ui.click(ui.at(ui.item("strayOn"))); assert ui.app.ply == 2 and ui.app.practiceDone; pump(seconds=0.1)
+    ui.click(ui.at(ui.item("again"))); assert ui.app.ply == 0 and ui.app.practice == "Caro-Kann"

@@ -12,6 +12,7 @@ A chess board for Linux with Stockfish 19 looking over your shoulder. Pick your 
 - See your three best moves with scores and the moves likely to follow. Click one to play it.
 - Take moves back, redo them, or step through the whole game.
 - Follow who is winning on the evaluation bar and graph.
+- Practise the first 10 or 15 moves of an opening against Stockfish or by yourself. It explains each move, and tells you why when you leave the opening.
 - Check a game for inaccuracies, mistakes and blunders, with the better move for each.
 - Set up any position by dragging pieces, or paste a FEN.
 - Open and save PGN files, including exports from Lichess and Chess.com. Names, comments and side lines are kept. In a file with several games, the first one opens.
@@ -64,4 +65,5 @@ GPL-3.0, see [LICENSE](LICENSE).
 
 - [Stockfish](https://stockfishchess.org), the engine (GPL-3.0), downloaded by the installer
 - [python-chess](https://github.com/niklasf/python-chess), the rules library (GPL-3.0)
+- Opening names and most practice lines from [lichess-org/chess-openings](https://github.com/lichess-org/chess-openings) (CC0)
 - Chess pieces by [Colin M.L. Burnett](https://commons.wikimedia.org/wiki/User:Cburnett) (GPL-2.0 or later), exported from python-chess's `chess.svg`

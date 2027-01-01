@@ -3,6 +3,7 @@ import pytest
 from PySide6.QtCore import QObject, QSettings, QUrl, Signal
 from PySide6.QtGui import QGuiApplication
 
+from kibitz import openings
 from kibitz.controller import Controller
 
 
@@ -225,3 +226,103 @@ def test_failures_only_stop_their_own_work(new):
     c.checkGame(); n = len(c._analyser.calls)
     c._reviewer.failed.emit("x"); assert not c.reviewing and len(c._analyser.calls) == n + 1
     assert len(c.errors) == 3
+
+
+def checked(c, *cps):
+    """Answer the check of the setup moves: the score now, then the score after each of them."""
+    token, boards, _ = c._reviewer.calls[-1]
+    assert len(boards) == len(cps)
+    for i, cp in enumerate(cps):
+        c._reviewer.evaluated.emit(token, i, line(cp=cp))
+    c._reviewer.done.emit(token)
+
+
+def settle(c):
+    checked(c, *[10] * len(c._reviewer.calls[-1][1]))
+
+
+def test_practising_a_setup(new):
+    c = new(); c.practise("Hippo", "white", "engine", 1600, 10)
+    assert c.practice == "Hippo" and c.practiceMove == "Move 1 of 10" and c.lines == [] and not c.thinking
+    analyse(c, line()); assert c.lines == []  # still checking
+    checked(c, 20, -200, 10, 10, 10, 10, 10)  # g3 would lose something
+    assert [l["san"] for l in c.lines] == ["d3"] and c.linesTitle == "Hippo" and "centre" in c.coach
+    c.play("a2", "a3", ""); assert not c.strayed and c.thinking  # any order will do
+    assert c.coach.startswith("You played a3. ")
+    reply(c, "e7e5"); checked(c, 0, *[-900] * 5)
+    analyse(c, line("d2d4", "d4")); assert c.linesTitle == "Best moves" and c.lines[0]["san"] == "d4"
+    assert "cost you something" in c.coach
+
+
+def test_leaving_the_opening(new):
+    c = new(); c.practise("Italian Game", "white", "engine", 1600, 10)
+    n = len(c._opponent.calls)
+    c.playUci("d2d4")
+    assert c.strayed == "d4" and not c.userCanMove and not c.thinking and not c.canEngineMove
+    assert "Book is e4. It takes space" in c.coach and "Queen's Pawn Game" in c.coach
+    checked(c, 30, 20); assert "about level with e4" in c.coach
+    c.takeBack(); assert not c.strayed and c.userCanMove and [l["san"] for l in c.lines] == ["e4"]
+    c.playUci("c2c3"); assert "belongs to this opening, but not at this point" in c.coach
+    checked(c, 30, -40); assert "0.7 pawns worse than e4. Black's best reply is e4." in c.coach
+    c.playOn(); assert not c.strayed and c.thinking and len(c._opponent.calls) == n + 1
+    c.practise("Caro-Kann", "black", "manual", 1600, 10)
+    c.playUci("e2e4"); c.playUci("g7g5"); checked(c, 30, 130); assert "1.0 pawns worse than c6" in c.coach
+    c._reviewer.failed.emit("x"); c.newGame("white", "manual", 1600); assert not c.strayed and c.coach == ""
+    c.practise("Hippo", "white", "engine", 1600, 10); checked(c, 20, 10, 10, 10, -200, 10, 10)
+    c.playUci("b2b3" if c._plan_moves[3] == "b2b3" else c._plan_moves[3])
+    assert c.strayed and "The setup move here is g3" in c.coach  # part of the setup, but not now
+
+
+def test_a_quick_move_waits_for_the_setup_check(new):
+    c = new(); c.practise("Hippo", "white", "engine", 1600, 10)
+    c.playUci("g2g4"); assert c.strayed == "g4" and not c.thinking
+    checked(c, *[10] * 7); assert "The setup move here is g3" in c.coach
+    c.practise("Hippo", "white", "engine", 1600, 10)
+    c.playUci("a2a3"); checked(c, *[10] * 7); assert not c.strayed and c.thinking and "You played a3" in c.coach
+    c.practise("Hippo", "white", "engine", 1600, 10)
+    c.playUci("g2g3"); checked(c, 10, *[-900] * 6)  # nothing is good, so no praise either
+    assert not c.strayed and c.thinking and c.coach == ""
+
+
+def test_checking_the_game_while_off_book(new):
+    c = new(); c.practise("Italian Game", "white", "engine", 1600, 10); c.playUci("d2d4")
+    c.checkGame(); c.playOn(); assert c.reviewing and not c.thinking
+    c.practise("Italian Game", "white", "engine", 1600, 10); c.playUci("d2d4")
+    c.checkGame(); c.cancelCheck(); checked(c, 30, 20); assert "about level" in c.coach
+    c.takeBack(); c.playUci("d2d4"); checked(c, 30, 90); assert "Stockfish prefers it to e4" in c.coach
+    c.practise("Hippo", "white", "engine", 1600, 10); c._reviewer.failed.emit("x"); assert c.coach == ""
+    c.practise("Ruy Lopez", "white", "manual", 1600, 10)
+    for m in "e2e4 e7e5 g1f3 b8c6 f1b5 g8f6 d2d3".split():
+        c.playUci(m)
+    assert "Anti-Berlin" in c.coach or "not in this opening's lines" in c.coach
+
+
+@pytest.mark.parametrize("colour", ["white", "black"])
+def test_practice_stops_after_its_moves(new, colour):
+    c = new(); c.practise("Hippo", colour, "engine", 1600, 2)
+    mine, theirs = (["g2g3", "d2d3"], ["e7e5", "d7d5"]) if colour == "white" else (["g7g6", "d7d6"], ["e2e4", "d2d4"])
+    for m, t in zip(mine, theirs):
+        if colour == "black": reply(c, t)
+        settle(c)
+        assert c.playUci(m)
+        if colour == "white": reply(c, t)
+    assert c.practiceDone and not c.userCanMove and not c.thinking and not c.canEngineMove and c.lines == []
+    c.takeBack(); assert not c.practiceDone and c.userCanMove
+    c.redo(); c.keepPlaying(); assert not c.practice and (c.userCanMove if colour == "white" else c.thinking)
+    c.practise("Hippo", colour, "engine", 1600, 2); c.playUci(mine[0]); c.practiseAgain()
+    assert c.ply == 0 and c.practice == "Hippo" and c.playerColour == colour
+    c.newGame("white", "manual", 1600); assert not c.practice
+
+
+def test_practising_a_line(new, pump, monkeypatch):
+    test = openings.Opening("Test", chess.WHITE, lines=("e4 e5 Nf3 Nc6 Bc4",))
+    monkeypatch.setitem(openings.NOTES, ("Test", chess.WHITE), {})
+    monkeypatch.setattr(openings, "OPENINGS", [test])
+    c = new(); n = len(c._opponent.calls); c.practise("Test", "white", "engine", 1600, 10)
+    for m, count in (("e2e4", 2), ("g1f3", 4)):
+        assert [l["uci"] for l in c.lines] == [m]
+        c.playUci(m); assert c.thinking and pump(lambda: c.ply == count)
+    c.playUci("f1c4"); assert len(c._opponent.calls) == n + 1  # the line has ended, so Stockfish plays
+    c.practise("Test", "white", "engine", 1600, 10); c.playUci("e2e4"); c.takeBack()
+    pump(seconds=0.6); assert c.ply == 0  # the reply was cancelled
+    c.practise("Test", "white", "manual", 1600, 10); c.playUci("e2e4"); assert c.usualReply == "e5"

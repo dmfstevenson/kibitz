@@ -117,7 +117,7 @@ Sheet {
             }
             Text {
                 Layout.fillWidth: true; wrapMode: Text.WordWrap
-                text: "Drag a piece on, or pick one and click squares. Right-click removes."
+                text: "Drag a piece on, or pick one and click squares. Double-click or right-click removes."
                 color: Theme.muted; font { family: Theme.font; pixelSize: 12 }
             }
             RowLayout {
@@ -209,6 +209,12 @@ Sheet {
                 if (!from) ed.tool = ""
                 if (from && s !== from) ed.put(from, "")
                 if (s) ed.put(s, code)
+            }
+            onDoubleClicked: e => {
+                const s = square(e.x, e.y)
+                if (!s) { e.accepted = false; return }
+                ed.letGo()
+                ed.put(s, "")
             }
             onCanceled: ed.letGo()
         }

@@ -10,6 +10,8 @@ Stack: Python 3.11+, PySide6 (Qt 6, Qt Quick/QML), `chess` (python-chess 2.1) fo
     kibitz/game.py         game state, pure Python, no Qt
     kibitz/engine.py       Stockfish workers (Qt signals, Python threads)
     kibitz/review.py       evaluation maths and mistake labels, pure Python, no Qt
+    kibitz/openings.py     openings to practise, pure Python, no Qt
+    kibitz/opening_notes.py  the reason for each opening move
     kibitz/controller.py   the single QObject that QML talks to
     kibitz/qml/*.qml       user interface
     kibitz/assets/pieces/  wP.svg ... bK.svg
@@ -64,6 +66,16 @@ Rules:
 - Opening a PGN switches to manual mode, so Stockfish never adds moves to a game being studied.
 - "Check game" runs Reviewer over all positions, shows progress, labels every move and remembers the better move for each.
 
+## Practising an opening
+
+An `Opening` belongs to one colour and has main lines (SAN), a setup (where the pieces go, in the usual order), or both. To add one, add it to `OPENINGS` and give every move a reason in `opening_notes.py`. The tests check that both are complete and that the player has one answer per position.
+
+- While the game follows a line, the other side plays from the lines too, choosing at random where they branch. After that Stockfish plays at the chosen level. In manual mode the panel names the usual reply.
+- Setup moves can be played in any order. Reviewer checks them first (depth 12), and one that would earn a label ("inaccuracy" or worse) is not suggested. Nor is one that shuts in an earlier setup move, such as e3 before Bf4.
+- With hints on, the opening's move and its reason replace the best moves. With hints off, the reason appears after the move. Past the opening, the best moves come back.
+- A move outside the opening pauses the game. The panel shows the opening's move and its reason, whether the move played belongs elsewhere in the opening or has a name of its own (`assets/openings.tsv`, position to name, from lichess-org/chess-openings), and how Stockfish compares the two (depth 14). A move played before the setup check is done waits for it. Then the player takes it back or plays on.
+- After 10 or 15 moves each, the game stops and offers to practise again or keep playing.
+
 ## Interface
 
 Dark modern. 1180x800 default, minimum 900x640, board always square and as big as fits.
@@ -74,7 +86,7 @@ Dark modern. 1180x800 default, minimum 900x640, board always square and as big a
 - Right panel, about 380 px: header with the mode switch and strength; best moves; move list in two columns with the current move highlighted and labels coloured (inaccuracy #e6c95a "?!", mistake #e6955a "?", blunder #e05d5d "??"); evaluation graph (click to jump to a move, coloured dots for errors); bottom button bar.
 - Moves by click-click and by drag. Legal targets show as dots, captures as rings. Pieces glide 160 ms. Promotion chooser over the board.
 - New game dialog: colour (White, Black, Random), opponent (Stockfish, I enter both sides), strength slider 1320 to 3190 plus "Full strength".
-- Position editor: piece palette, drag or click to place, right-click to remove, side to move, castling rights, FEN field with live validation, Clear and Start position buttons.
+- Position editor: piece palette, drag or click to place, double-click or right-click to remove, side to move, castling rights, FEN field with live validation, Clear and Start position buttons.
 - Keys: Left/Right step, Home/End jump, Ctrl+Z take back, Ctrl+Y redo, F flip, H hints, Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+V paste FEN or PGN.
 
 ## Publishing rules
