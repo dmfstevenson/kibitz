@@ -11,10 +11,15 @@ from PySide6.QtGui import QGuiApplication
 
 from .engine import Analyser, Opponent, Reviewer
 from .game import Game, parse_fen, result_of
+from .openings import Opening, find, names, position_name
 from .review import format_score, label, win_chance
 
 MIN_LABEL_DEPTH = 12
 MAX_TEXT = 2_000_000
+PLAN_DEPTH = 12        # enough to see that an opening move loses something
+STRAY_DEPTH = 14       # for comparing a move with the opening's move
+STRAY_LOSS = 50        # centipawns; closer than this counts as level
+BOOK_DELAY = 400       # milliseconds before a reply from the opening's lines
 ENGINE_NAME = "Stockfish 19"
 
 
@@ -93,6 +98,7 @@ class Controller(QObject):
     graphChanged = Signal()
     settingsChanged = Signal()
     thinkingChanged = Signal()
+    practiceChanged = Signal()
     reviewChanged = Signal()
     stateChanged = Signal()  # follows the position, the settings and the thinking flag
     message = Signal(str, str)
@@ -123,6 +129,16 @@ class Controller(QObject):
         self._thinking = self._reviewing = False
         self._progress = 0.0
         self._model = PieceModel(self)
+        self._opening: Opening | None = None  # the opening being practised
+        self._length = 0                      # how many moves of it, for each side
+        self._plan: list[dict] = []           # its moves for this position, shown instead of the best moves
+        self._plan_moves: list[str] = []      # setup moves still to play, good now or not
+        self._rejected = False                # every one of them would lose something now
+        self._approved: set[tuple[str, str]] = set()  # position and setup move, for those found good
+        self._stray: dict | None = None       # the player's last move, if it left the opening
+        self._check_token = -1                # set while the reviewer compares a few positions
+        self._check_evals: dict[int, dict] = {}
+        self._check_done = lambda evals: None
 
         self._analyser = analyser or Analyser()
         self._opponent = opponent or Opponent()
@@ -134,7 +150,7 @@ class Controller(QObject):
         self._analyser.failed.connect(lambda text: self.message.emit("error", text))
         self._opponent.failed.connect(self._on_opponent_failed)
         self._reviewer.failed.connect(self._on_reviewer_failed)
-        for part in (self.positionChanged, self.settingsChanged, self.thinkingChanged):
+        for part in (self.positionChanged, self.settingsChanged, self.thinkingChanged, self.practiceChanged):
             part.connect(self.stateChanged)
         self._game_changed()
         QTimer.singleShot(0, self._maybe_reply)
@@ -160,6 +176,7 @@ class Controller(QObject):
     def _position_changed(self) -> None:
         """The cursor moved, or the game changed."""
         self._stop_thinking()
+        self._stray = None
         self._board = self._game.board
         # A game that went on past a repetition did not end there.
         self._result = self._final if self._game.ply == len(self._game.moves) else None
@@ -177,6 +194,110 @@ class Controller(QObject):
             self._analyser.stop()
         else:
             self._analyser.analyse(self._token_analysis, self._board)
+        self._find_plan()
+
+    def _check(self, boards: list[chess.Board], depth: int, done) -> None:
+        """Evaluate a few positions, then call done with {index: line}."""
+        self._check_evals, self._check_done, self._check_token = {}, done, self._next_token()
+        self._reviewer.review(self._check_token, boards, depth)
+
+    def _after(self, board: chess.Board, uci: str) -> chess.Board:
+        board = board.copy()
+        board.push_uci(uci)
+        return board
+
+    def _find_plan(self) -> None:
+        """Look up the opening's moves here. Setup moves are checked first, so that none gives something away."""
+        self._plan, self._plan_moves, self._rejected, self._check_token = [], [], False, -1
+        if not self._opening:
+            return
+        if self._stray and not self._reviewing:
+            self._stray["check"]()  # a game check interrupted it
+        elif self._board.turn == self._player and not (self._result or self._reviewing or self._practice_done()):
+            book = self._opening.book_moves(self._board)
+            if book:
+                self._plan = [self._plan_line(self._board, uci, "Book move") for uci in book]
+            else:
+                self._plan_moves = self._opening.setup_moves(self._board)
+                if self._plan_moves:
+                    self._check_setup(self._board, self._plan_moves, self._plan_checked)
+        self.analysisChanged.emit()
+
+    def _plan_line(self, board: chess.Board, uci: str, note: str, text: str = "") -> dict:
+        return {"uci": uci, "from": uci[:2], "to": uci[2:4], "san": board.san(chess.Move.from_uci(uci)),
+                "pv": note, "text": text, "depth": 0}
+
+    def _check_setup(self, board: chess.Board, moves: list[str], done) -> None:
+        """Call done with the lines for the setup moves that lose nothing here."""
+        def checked(evals: dict[int, dict]) -> None:
+            here, good = evals.get(0), {}
+            for i, uci in enumerate(moves, 1):
+                if here and i in evals and not label(win_chance(here["cp"], here["mate"]),
+                                                     win_chance(evals[i]["cp"], evals[i]["mate"]), self._player):
+                    good[uci] = self._plan_line(board, uci, "Setup move", format_score(evals[i]["cp"], evals[i]["mate"]))
+            good = {uci: good[uci] for uci in self._opening.in_order(board, list(good))}
+            self._approved |= {(board.fen(), uci) for uci in good}
+            done(list(good.values()))
+        self._check([board] + [self._after(board, uci) for uci in moves], PLAN_DEPTH, checked)
+
+    def _plan_checked(self, lines: list[dict]) -> None:
+        self._plan, self._rejected = lines, not lines
+
+    def _early_move(self, before: chess.Board, moves: list[str], uci: str) -> None:
+        """The player was quicker than the check of the setup moves. Finish it, then judge the move."""
+        def checked(lines: list[dict]) -> None:
+            self._stray = None
+            if lines and uci not in [line["uci"] for line in lines]:
+                self._left_opening(before, lines, uci)
+            else:
+                self.playOn()
+        self._stray = {"san": before.san(chess.Move.from_uci(uci)), "text": "", "verdict": "Checking your move…",
+                       "check": lambda: self._check_setup(before, moves, checked)}
+        self._stray["check"]()
+        self.practiceChanged.emit()
+        self.analysisChanged.emit()
+
+    def _left_opening(self, before: chess.Board, plan: list[dict], uci: str) -> None:
+        """The player's move is not the opening's. Stop, and say what the opening plays and why this is not it."""
+        book, san, opening = plan[0], before.san(chess.Move.from_uci(uci)), self._opening
+        name = position_name(self._board)
+        if opening.knows(uci):
+            why = f"{san} belongs to this opening, but not at this point."
+        elif name and name not in map(position_name, self._game.boards()[:self._game.ply]):
+            why = f"{san} has a name of its own: {name}. It is not the line you are practising."
+        else:
+            why = f"{san} is not in this opening's lines."
+        kind = "The setup move here is" if book["pv"] == "Setup move" else "Book is"
+        boards = [self._after(before, book["uci"]), self._board]
+        self._stray = {"san": san, "text": f"{kind} {book['san']}. {opening.reason(before, book['uci'])}\n{why}",
+                       "verdict": "Comparing the two moves…",
+                       "check": lambda: self._check(boards, STRAY_DEPTH, lambda evals: self._stray_checked(book["san"], evals))}
+        self._stray["check"]()
+        self.practiceChanged.emit()
+        self.analysisChanged.emit()
+
+    def _stray_checked(self, book: str, evals: dict[int, dict]) -> None:
+        if len(evals) < 2:
+            self._stray["verdict"] = ""
+            return
+        sign = 1 if self._player else -1
+        good, bad = ((1000 if e["mate"] > 0 else -1000) if e["mate"] is not None else max(-1000, min(1000, e["cp"]))
+                     for e in (evals[0], evals[1]))
+        loss = (good - bad) * sign
+        if loss < -STRAY_LOSS:
+            text = (f"Stockfish prefers it to {book} here, by about {-loss / 100:.1f} pawns. "
+                    f"{book} is still the move to learn for this opening.")
+        elif loss < STRAY_LOSS:
+            text = f"Stockfish rates it about level with {book}, so it is a different path and not a mistake."
+        else:
+            text = ("Stockfish finds a forced mate against you." if evals[1]["mate"] is not None
+                    and evals[1]["mate"] * sign < 0 else f"Stockfish rates it about {loss / 100:.1f} pawns worse than {book}.")
+            if evals[1]["san"]:
+                text += f" {_name(not self._player).capitalize()}'s best reply is {evals[1]['san']}."
+        self._stray["verdict"] = text
+
+    def _practice_done(self) -> bool:
+        return self._opening is not None and self._game.ply >= 2 * self._length
 
     def _rebuild(self) -> None:
         """Recompute labels and the graph, and tell QML only about real changes."""
@@ -222,13 +343,19 @@ class Controller(QObject):
             self.reviewChanged.emit()
 
     def _engines_turn(self) -> bool:
-        return self._mode == "engine" and not self._result and self._board.turn != self._player
+        return (self._mode == "engine" and not self._result and not self._practice_done()
+                and not self._stray and self._board.turn != self._player)
 
     def _maybe_reply(self) -> None:
         if self._engines_turn() and not self._thinking:
             self._thinking = True
             self._think_token = self._next_token()
-            self._opponent.think(self._think_token, self._board, self._elo or None)
+            book = self._opening.book_moves(self._board) if self._opening else []
+            if book:
+                token, uci = self._think_token, random.choice(book)
+                QTimer.singleShot(BOOK_DELAY, self, lambda: self._on_reply(token, uci))
+            else:
+                self._opponent.think(self._think_token, self._board, self._elo or None)
             self.thinkingChanged.emit()
 
     def _play(self, uci: str) -> bool:
@@ -272,6 +399,8 @@ class Controller(QObject):
         self._play(uci)
 
     def _on_reviewed(self, token: int, ply: int, line: dict) -> None:
+        if token == self._check_token:
+            self._check_evals[ply] = line
         if token != self._review_token:
             return
         self._evals.pop(self._fens[ply], None)  # one depth for the whole game keeps labels fair
@@ -282,6 +411,11 @@ class Controller(QObject):
         self.reviewChanged.emit()
 
     def _on_review_done(self, token: int) -> None:
+        if token == self._check_token:
+            self._check_token = -1
+            self._check_done(self._check_evals)
+            self.analysisChanged.emit()
+            self.practiceChanged.emit()
         if token != self._review_token:
             return
         self._stop_review()
@@ -296,6 +430,13 @@ class Controller(QObject):
         self.message.emit("error", text)
 
     def _on_reviewer_failed(self, text: str) -> None:
+        self._check_token = -1
+        if self._stray and self._stray["text"]:
+            self._stray["verdict"] = ""
+        elif self._stray:  # still checking a quick move
+            self.playOn()
+        self.analysisChanged.emit()
+        self.practiceChanged.emit()
         self.cancelCheck()
         self.message.emit("error", text)
 
@@ -345,17 +486,61 @@ class Controller(QObject):
     moves = Property(list, lambda s: s._moves, notify=movesChanged)
     graph = Property(list, lambda s: s._graph, notify=graphChanged)
 
-    userCanMove = Property(bool, lambda s: not s._result and (s._mode == "manual" or s._board.turn == s._player),
+    userCanMove = Property(bool, lambda s: not s._result and not s._practice_done() and not s._stray
+                           and (s._mode == "manual" or s._board.turn == s._player),
                            notify=stateChanged)
     canTakeBack = Property(bool, lambda s: s._previous_turn() >= 0, notify=stateChanged)
     canRedo = Property(bool, lambda s: s._next_turn() >= 0, notify=stateChanged)
     canEngineMove = Property(bool, lambda s: s._engines_turn() and not s._thinking, notify=stateChanged)
     myTurn = Property(bool, lambda s: not s._result and s._board.turn == s._player, notify=stateChanged)
+    practice = Property(str, lambda s: s._opening.name if s._opening else "", notify=stateChanged)
+    practiceDone = Property(bool, lambda s: s._practice_done(), notify=stateChanged)
+    practiceMove = Property(str, lambda s: f"Move {min(s._length, s._game.ply // 2 + 1)} of {s._length}", notify=stateChanged)
+
+    @Property(str, notify=stateChanged)
+    def usualReply(self) -> str:
+        """The other side's moves in the opening's lines, for when the user enters them."""
+        if not self._opening or self._board.turn == self._player:
+            return ""
+        return " or ".join(self._board.san(chess.Move.from_uci(u)) for u in self._opening.book_moves(self._board))
+
+    strayed = Property(str, lambda s: s._stray["san"] if s._stray else "", notify=stateChanged)
+
+    @Property(str, notify=analysisChanged)
+    def coach(self) -> str:
+        """What the learner should know now: why the next move is played, or why the last one was or wasn't."""
+        if self._stray:
+            return f"{self._stray['text']}\n{self._stray['verdict']}".strip()
+        if not self._opening or self._practice_done() or self._result:
+            return ""
+        mine = self._board.turn == self._player
+        if mine and self._hints:
+            if self._plan:
+                return self._opening.reason(self._board, self._plan[0]["uci"])
+            if self._rejected:
+                return "The rest of the setup would cost you something here, so deal with the position first."
+            return "" if self._plan_moves or self._reviewing else "You are past this opening's lines."
+        ply = self._game.ply - (2 if mine else 1)
+        if ply < 0:
+            return ""
+        before, uci = self._game.board_at(ply), self._game.moves[ply].uci()
+        good = (before.fen(), uci) in self._approved or uci in self._opening.book_moves(before)
+        reason = self._opening.reason(before, uci) if good else ""
+        return f"You played {before.san(self._game.moves[ply])}. {reason}" if reason else ""
+
+    @Property(str, notify=analysisChanged)
+    def linesTitle(self) -> str:
+        if self._opening and (self._plan or self._check_token >= 0 or not self.lines):
+            return self._opening.name
+        return "Best moves"
 
     @Property(list, notify=analysisChanged)
     def lines(self) -> list:
-        if not self._hints or self._result or self._board.turn != self._player:
+        if (not self._hints or self._result or self._board.turn != self._player or self._practice_done()
+                or self._check_token >= 0):
             return []
+        if self._plan:
+            return self._plan[:1]
         return [{"uci": l["uci"], "from": l["uci"][:2], "to": l["uci"][2:4], "san": l["san"],
                  "pv": " ".join(l["pv"][1:]), "text": l["text"], "depth": l["depth"]} for l in self._lines]
 
@@ -392,8 +577,16 @@ class Controller(QObject):
 
     @Slot(str, result=bool)
     def playUci(self, uci: str) -> bool:
+        before, plan, moves = self._board, self._plan, self._plan_moves if self._check_token >= 0 else []
         if not self.userCanMove or not self._play(uci):
             return False
+        uci = self._game.moves[-1].uci()
+        if self._result:
+            pass
+        elif plan and uci not in [line["uci"] for line in plan]:
+            self._left_opening(before, plan, uci)
+        elif moves:
+            self._early_move(before, moves, uci)
         self._maybe_reply()
         return True
 
@@ -464,16 +657,19 @@ class Controller(QObject):
         if (colour == "white") != self._player:
             self._player = colour == "white"
             self._flipped = not self._player
+            self._end_practice()
             self._stop_thinking()
             self._settings_changed()
             self._maybe_reply()
 
-    def _begin(self, game: Game, colour: str) -> None:
+    def _begin(self, game: Game, colour: str, opening: str = "", length: int = 0) -> None:
         if colour == "random":
             colour = random.choice(("white", "black"))
         if colour in ("white", "black"):
             self._player = colour == "white"
             self._flipped = not self._player
+        self._opening, self._length = find(opening, self._player), length
+        self._approved.clear()
         self._game = game
         self._evals.clear()
         self._game_changed()
@@ -486,6 +682,45 @@ class Controller(QObject):
         self._begin(Game(), colour)
         self._maybe_reply()
 
+    # Practising an opening
+
+    @Slot(str, result=list)
+    def openings(self, colour: str) -> list:
+        return names(colour)
+
+    @Slot(str, str, str, int, int)
+    def practise(self, opening: str, colour: str, mode: str, elo: int, length: int) -> None:
+        self._mode = "manual" if mode == "manual" else "engine"
+        self._elo = 0 if elo <= 0 else max(1320, min(3190, elo))
+        self._begin(Game(), colour, opening, length)
+        self._maybe_reply()
+
+    @Slot()
+    def practiseAgain(self) -> None:
+        if self._opening:
+            self.practise(self._opening.name, _name(self._player), self._mode, self._elo, self._length)
+
+    def _end_practice(self) -> None:
+        self._opening, self._plan, self._stray, self._check_token = None, [], None, -1
+
+    @Slot()
+    def playOn(self) -> None:
+        """Carry on with a move that left the opening."""
+        self._stray, self._check_token = None, -1
+        self.practiceChanged.emit()
+        self.analysisChanged.emit()
+        if not self._reviewing:  # a reply would end the game check
+            self._maybe_reply()
+
+    @Slot()
+    def keepPlaying(self) -> None:
+        """Carry on with the game after the opening."""
+        self._end_practice()
+        self.practiceChanged.emit()
+        self.analysisChanged.emit()
+        if not self._reviewing:
+            self._maybe_reply()
+
     # Checking a whole game
 
     @Slot()
@@ -494,6 +729,7 @@ class Controller(QObject):
             return
         self._stop_thinking()
         self._analyser.stop()
+        self._check_token = -1
         self._reviewing, self._progress = True, 0.0
         self._review_token = self._next_token()
         self._reviewer.review(self._review_token, self._game.boards())

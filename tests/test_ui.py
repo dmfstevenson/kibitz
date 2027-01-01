@@ -189,3 +189,18 @@ def test_a_labelled_move_stays_in_view(ui, pump):
     assert ui.app.moves[-1]["label"] == "blunder"
     view = ui.item("moveView")
     assert view.property("contentY") + view.height() >= view.property("contentHeight") - 1
+
+
+def test_practice_from_the_new_game_dialog(ui, pump):
+    ui.js("newGame.open()"); pump(seconds=0.3)
+    ui.js("newGame.practice = true"); pump(seconds=0.1)
+    ui.click(ui.at(ui.item("colour-black"))); ui.click(ui.at(ui.item("opening-Hippo"))); ui.click(ui.at(ui.item("start")))
+    assert ui.app.practice == "Hippo" and ui.app.playerColour == "black"
+    ui.app.playUci("e2e4"); ui.app.playUci("e7e5")
+    assert ui.app.strayed == "e5"  # waits for the check of the setup
+    ui.app.practise("Caro-Kann", "black", "manual", 1600, 1); ui.app.playUci("e2e4"); ui.app.playUci("e7e5"); pump(seconds=0.1)
+    assert "Book is c6" in ui.app.coach
+    ui.click(ui.at(ui.item("strayBack"))); assert ui.app.ply == 1 and not ui.app.strayed
+    ui.app.playUci("e7e5"); pump(seconds=0.1)
+    ui.click(ui.at(ui.item("strayOn"))); assert ui.app.ply == 2 and ui.app.practiceDone; pump(seconds=0.1)
+    ui.click(ui.at(ui.item("again"))); assert ui.app.ply == 0 and ui.app.practice == "Caro-Kann"
