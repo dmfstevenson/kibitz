@@ -74,7 +74,7 @@ Dark modern. 1180x800 default, minimum 900x640, board always square and as big a
 - Right panel, about 380 px: header with the mode switch and strength; best moves; move list in two columns with the current move highlighted and labels coloured (inaccuracy #e6c95a "?!", mistake #e6955a "?", blunder #e05d5d "??"); evaluation graph (click to jump to a move, coloured dots for errors); bottom button bar.
 - Moves by click-click and by drag. Legal targets show as dots, captures as rings. Pieces glide 160 ms. Promotion chooser over the board.
 - New game dialog: colour (White, Black, Random), opponent (Stockfish, I enter both sides), strength slider 1320 to 3190 plus "Full strength".
-- Position editor: piece palette, drag or click to place, right-click to remove, side to move, castling rights, FEN field with live validation, Clear and Start position buttons.
+- Position editor: piece palette, drag or click to place, double-click or right-click to remove, side to move, castling rights, FEN field with live validation, Clear and Start position buttons.
 - Keys: Left/Right step, Home/End jump, Ctrl+Z take back, Ctrl+Y redo, F flip, H hints, Ctrl+N new, Ctrl+O open, Ctrl+S save, Ctrl+V paste FEN or PGN.
 
 ## Publishing rules
