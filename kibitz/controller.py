@@ -349,6 +349,9 @@ class Controller(QObject):
                  "pv": " ".join(l["pv"][1:]), "text": l["text"], "depth": l["depth"]} for l in self._lines]
 
     def _eval(self) -> dict:
+        if self._lines:  # match the best moves on screen
+            best = self._lines[0]
+            return {"text": best["text"], "chance": win_chance(best["cp"], best["mate"])}
         return self._evals.get(self._fens[self._game.ply]) or {}
 
     evalText = Property(str, lambda s: s._eval().get("text", ""), notify=analysisChanged)

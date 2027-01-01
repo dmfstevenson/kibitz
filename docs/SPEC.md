@@ -44,8 +44,8 @@ Scores in signals are always White's point of view. Each worker owns one Python 
 
 - `find_engine() -> str`: `$KIBITZ_ENGINE`, then `engine/stockfish` next to the package, then `~/.local/share/kibitz/stockfish`, then `stockfish` on PATH; otherwise FileNotFoundError.
 - `class Analyser(QObject)`: `updated(int token, list lines, int depth)`, `finished(int token)`, `failed(str)`. `analyse(token, board, multipv=3, seconds=20.0, depth=30)`, `stop()`, `close()`. Threads `max(1, min(6, cpu_count - 2))`, Hash 256. At most ten `updated` signals a second, and always the last one. Each line is `{"uci", "san", "pv": [san...] (max 8), "cp": int|None, "mate": int|None, "text", "depth"}`, best first. Do not emit until every line that exists has arrived; there may be fewer legal moves than `multipv`.
-- `class Opponent(QObject)`: `move_ready(int token, str uci)`, `failed(str)`. `think(token, board, elo: int | None, seconds=0.8)`; `elo=None` is full strength, otherwise `UCI_LimitStrength` with `UCI_Elo` (1320 to 3190). `cancel()`, `close()`.
-- `class Reviewer(QObject)`: `evaluated(int token, int ply, dict line)`, `done(int token)`, `failed(str)`. `review(token, boards, depth=16)` gives the best line for each position in order. `cancel()`, `close()`. For a finished position it emits mate 0 handled as a decided score: checkmate is cp ±1000 for the winner, a draw is cp 0.
+- `class Opponent(QObject)`: `move_ready(int token, str uci)`, `failed(str)`. `think(token, board, elo: int | None, seconds=0.8)`; `elo=None` is full strength, otherwise `UCI_LimitStrength` with `UCI_Elo` (1320 to 3190). `stop()`, `close()`.
+- `class Reviewer(QObject)`: `evaluated(int token, int ply, dict line)`, `done(int token)`, `failed(str)`. `review(token, boards, depth=18)` gives the best line for each position in order. `stop()`, `close()`. For a finished position no search runs: checkmate is cp ±1000 for the winner, a draw is cp 0.
 
 Never search a board with no legal moves.
 
@@ -59,7 +59,9 @@ Rules:
 - Stockfish replies only right after the user plays a move, or after a new game, a position load or a mode switch where it is its turn. Going back and forward through moves never triggers a reply. If it is Stockfish's turn after moving back, the "Let Stockfish move" button asks for one.
 - Take back: in engine mode goes back to the user's previous turn (two half-moves, or one if Stockfish has not replied yet, and that pending reply is cancelled). In manual mode goes back one half-move. Redo is the reverse.
 - Analysis runs for every position so the evaluation bar is always live. Best moves (arrows and list) show only when the player's colour is to move and hints are on.
+- The controller is the contract: QML reads its properties and calls its slots, and every list it gives out is plain data.
 - Each position's evaluation is remembered by its FEN so the graph fills in during play. When both the position before and after a move have a depth of at least 12, label that move.
+- Opening a PGN switches to manual mode, so Stockfish never adds moves to a game being studied.
 - "Check game" runs Reviewer over all positions, shows progress, labels every move and remembers the better move for each.
 
 ## Interface
@@ -77,4 +79,4 @@ Dark modern. 1180x800 default, minimum 900x640, board always square and as big a
 
 ## Publishing rules
 
-This repository is public. No personal names, emails, host names, home folder paths or private addresses in any file. No AI tool names in the code.
+This repository is public. No personal names, emails, host names, home folder paths or private addresses in any file.
